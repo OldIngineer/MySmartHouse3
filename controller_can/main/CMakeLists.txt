@@ -14,7 +14,8 @@ idf_component_register(SRCS "app_main.c"
 				"TYPE_220.c"
 				"ethernet_tcp.c"
 				"gsm_modem_manager.c"
-				"sms.c"				
+				"sms.c"
+				"sms_dce.c" 				
 	                INCLUDE_DIRS "."
 			EMBED_TXTFILES 				
 				"certs/wqtt.pem")

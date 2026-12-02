@@ -130,9 +130,17 @@ void request_dht(void *arg)
     int16_t tem = 0;
     uint16_t hum = 0;
     //printf("Read DHT22\n");
-    if (dht22_read(SIGNAL_DHT, &tem, &hum) == ESP_OK) {
+    esp_err_t err = dht22_read(SIGNAL_DHT, &tem, &hum);
+    if ((err == ESP_OK)&(tem<1000)&((tem+corec_t)>0)) {
       tem = tem + corec_t;
       hum = hum + corec_h;
+    } else {
+      printf("Error read DHT22\n");
+      //сброс
+      gpio_set_level(RESET_MODEM, 0);
+      vTaskDelay(pdMS_TO_TICKS(800));//ждем 800ms
+      gpio_set_level(RESET_MODEM, 1);
+      goto end;//переход в конец цикла 
     }
     //printf("Temperature: %d, Humidity: %d\n", tem, hum);
     if(abs(mem_temp-tem)>10) {
@@ -167,6 +175,7 @@ void request_dht(void *arg)
       flag_mode = 10;   
       mem_temp = tem;     
     }
+    end:
     vTaskDelay(pdMS_TO_TICKS(20000));
   }
   vTaskDelete(NULL);

@@ -22,8 +22,9 @@ extern uint8_t flag_msg;//флаг сформированного сообщен
 extern uint16_t subs[3];//коды подписки полученные через sms
 extern char topic_on_sms[20];//строка топика для передачи через sms
 extern char data_on_sms[10];//строка данных для передачи через sms
-extern TaskHandle_t TaskHandleSMSmodem;
 extern uint8_t f_reg;//Признак регистрации модема в сотовой сети; 0 - не зарегистрирован
+
+TaskHandle_t TaskHandleSMSmodem;//дескриптор задачи
 
 //Функция посылки AT-команд
 void send_at_com(const char* cmd) {
@@ -82,13 +83,12 @@ void sim800_send_sms(const char* phone_number, const char* text) {
     char ctrl_z = 26;
     uart_write_bytes(UART_NUM_1, &ctrl_z, 1);    
     //vTaskDelay(pdMS_TO_TICKS(3000)); // Ожидание завершения отправки сетью
-    //ESP_LOGI(TAG, "SMS отправлено.");
+    printf("SMS отправлено.\n");
 }
 //Программа выполнения задачи получения/отправки SMS через GSM-модем
 void sms_modem(void *arg) 
 {
-	//Инициализация UART1, если передачa данных по Ethernet протокол TCP/IP
-	if(TDTC == 1) {
+	//Инициализация UART1	
 	uart_config_t uart_config = {
 		.baud_rate = 115200, // Скорость по умолчанию для большинства модулей
 		.data_bits = UART_DATA_8_BITS,
@@ -99,8 +99,7 @@ void sms_modem(void *arg)
 	};
 	uart_param_config(UART_NUM_1, &uart_config);
 	uart_set_pin(UART_NUM_1, TX_PIN, RX_PIN, -1, -1);
-	uart_driver_install(UART_NUM_1, BUF_SIZE * 2, 0, 0, NULL, 0);
-  }
+	uart_driver_install(UART_NUM_1, BUF_SIZE * 2, 0, 0, NULL, 0); 
 	// Настройте временный буфер для входящих данных
 	uint8_t *data = (uint8_t *) malloc(BUF_SIZE);
 	//ПОСЛЕДОВАТЕЛЬНОСТЬ АТ-команд по тестированию модуля GSM и установке режима работы
@@ -244,8 +243,7 @@ void sms_modem(void *arg)
 			 } while(text_sms);
 			*/
     if(ft==1) {//получено сообщение sms
-			printf("Phone: %s\n", phone);
-			printf("Text SMS: %s\n", text_sms);
+			printf("Take SMS.\n   Phone: %s\n   Text SMS: %s\n", phone, text_sms);
 			//Удалить все SMS-сообщения с SIM-карты	
 			send_at_com("AT+CMGD=1,4");	
 			read_from_modem(data);	

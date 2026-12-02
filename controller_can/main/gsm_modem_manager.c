@@ -4,7 +4,6 @@
 #include "app_const.h"
 //объявление используемых функций из других подключенных файлов *.
 #include "app_priv.h"
-
 #include <stdio.h>
 #include <string.h>
 #include "driver/gpio.h"
@@ -20,13 +19,18 @@
 #include "esp_modem_api.h"
 #include "esp_event.h"
 #include "ping/ping_sock.h"
+//предназначена для хранения пар ключ-значение во флэш-памяти
+#include <nvs_flash.h>                                       
 
 extern uint8_t flag_cont;//флаг внешнего соединения
 extern TaskHandle_t TaskHandleMqttWssclient;//дескриптор задачи mqtt wss client
-extern TaskHandle_t TaskHandleSMSmodem;//дескриптор задачи sms modem
 extern uint8_t flag_msg;//флаг сформированного сообщения в формате mqtt
 extern uint8_t f_reg;//Признак регистрации модема в сотовой сети;
+extern uint16_t subs[3];//коды подписки полученные через sms
+extern char topic_on_sms[20];//строка топика для передачи через sms
+extern char data_on_sms[10];//строка данных для передачи через sms 
 
+TaskHandle_t TaskHandleSMSmodemDCE = NULL;//дескриптор задачи sms modem
 static const char *TAG = "GSMmodem";//для создания журнала с таким заголовком
 static EventGroupHandle_t event_group = NULL;
 static const int CONNECT_BIT = BIT0;
@@ -34,6 +38,274 @@ static const int DISCONNECT_BIT = BIT1;
 esp_err_t err;
 uint32_t loss_percent = 0;//потеря пакетов в % от сессии пинг
 uint8_t task_cycle_counter = 0;//счетчик циклов задачи
+//======Программа выполнения задачи получения/отправки SMS через GSM-модем=======
+//Функция разбора строки подписки полученной от sms                         
+void parsing_subs(char* text_subs)                                          
+{                                                                           
+	//если сброс подписок                                                     
+	if(strncmp(text_subs, "inf/!#", 6)==0) {                                  
+		subs[0]=subs[1]=subs[2]=0;                                              
+	} else {                                                                  
+	char *p = strtok(text_subs, "/");                                         
+	for(uint8_t i=0; i<4; i++) {                                              
+		p = strtok('\0', "/");                                                  
+		if(i==0) {                                                              
+			if(strncmp(p, "+", 1)==0) {                                           
+				subs[0] = 0xFF;                                                     
+			} else	subs[0] = htol(p);//номер узла                                
+		}                                                                       
+		if(i==1) {                                                              
+			if(strncmp(p, "+", 1)==0) {                                           
+				subs[1] = 0xFF;                                                     
+			} else	subs[1] = htol(p);//код функции                               
+		}                                                                       
+		if(i==3) {                                                              
+			if(strncmp(p, "+", 1)==0) {                                           
+				subs[2] = 0xFF;                                                     
+			} else	subs[2] = htol(p);//номер параметра                           
+		}                                                                       
+	}                                                                         
+ }                                                                          
+	printf("subs[0]=%d; subs[1]=%d; subs[2]=%d\n", subs[0], subs[1], subs[2]);
+}
+void sms_modem_dce(void *pvParam)                                        
+{ 
+  // Восстанавливаем указатель на dce
+  esp_modem_dce_t *dce = (esp_modem_dce_t *)pvParam;
+  // Настроить буфер для входящих данных                                                                   
+  char data[BUF_SIZE] = {0}; 
+  int timeout = 2000;//максимальное время ожидания ответа на команду
+  esp_modem_at(dce,"AT+CMGF=1",data,timeout);//Включаем текстовый режим для SMS
+  esp_modem_at(dce,"AT+CSCS=\"GSM\"",data,timeout);//Кодировка текста стандартная GSM
+  esp_modem_at(dce,"AT+CNMI=0,0,0,0,0",data,timeout);//Модем сохраняет SMS на  Sim-карту
+  esp_modem_at(dce,"AT+CMGD=1,4",data,timeout*2);//Удалить все SMS-сообщения с SIM-карты
+  //----Чтение из nvs памяти строки подписки полученной из sms ----------                   
+  // и формирование кодов подписки: subs[3]		                                
+  	nvs_handle_t my_handle;                                                   
+  	//инициализация раздела флеш-памяти user_nvs                              
+  	esp_err_t ret = nvs_flash_init_partition("user_nvs");                     
+  	if (ret != ESP_OK) {                                                      
+  			printf("Failed to init NVS user_nvs\n");                              
+  	}                                                                         
+  	//открытие раздела флеш-памяти "user_nvs" с пространством имен "gsm_modem"
+  	ret = nvs_open_from_partition("user_nvs", "gsm_modem",                    
+        		NVS_READONLY, &my_handle);                                        
+  	if (ret != ESP_OK) {                                                      
+  			printf("Failed open user_nvs/gsm_modem\n");			                      
+  	} else {                                                                  
+  	char subs[20];                                                          
+  	//чтение строки подписки                                                  
+  	size_t required_size;                                                     
+  	nvs_get_str(my_handle, "subs", NULL, &required_size);                     
+  	char *s = malloc(required_size);                                          
+  	nvs_get_str(my_handle, "subs", s, &required_size);                        
+  	strcpy(subs, s);		                                                      
+  	parsing_subs(subs);//разбор строки, формирование subs[3]                            
+    }                                                                          
+   //--------------------------------------------------------------------
+  while(1) {//основной цикл задачи
+    //Проверка регистрации в сотовой сети модема
+    err = esp_modem_at(dce,"AT+CREG?",data,timeout);
+    if(err == ESP_OK) {
+      size_t len = strlen(data);
+      if(len > 0) {//если что-то получено                                               
+      printf("Modem GSM /AT+CREG?/: %s\n", data);                       
+      //если в данных после "," 1 - модем регистрирован в сотовой сети
+      	for(int i=0; i<len; i++) {                                    
+      	if(data[i]==',') {                                            
+      	 if(data[i+1]=='1') {                                          
+      		printf("This modem is registered!\n");                      
+      		if(f_reg==0) {                                              
+      			printf("Send a message about modem GSM connection\n");    
+      			//посылка sms если есть подписка                          
+      			if(subs[0]!=0) {  
+              err = esp_modem_send_sms(dce,NUM_TEL,"Modem GSM connection!");
+              if (err == ESP_OK) ESP_LOGI(TAG, "SMS успешно отправлено");       
+      			}                                                         
+      			f_reg = 1;                                                
+      		}				                                                    
+      	 } else {                                                      
+      		  printf("Not registered!\n");                                
+      		  f_reg = 0;                                                  
+      	 }                                                             
+      	  break;                                                        
+        }                                                             
+      }                                                               
+     }                                                               
+    //Чтение входящих SMS                                                               
+    	if(f_reg==1) {
+        //Вывести список всех SMS из памяти модуля    		
+    		esp_modem_at_raw(dce,"AT+CMGL=\"REC UNREAD\"\r",data,"OK","FAIL",timeout*5); 
+        len = strlen(data); 
+    		//if(len>0 && data[len-1]=='\n') {//если что-то получено 
+        if(len>0) {//если что-то получено                                                              
+    		printf("Modem GSM, read SMS: %s\n", data);                                        
+    		// Создаем копию буфера, так как strtok изменяет строку                         
+    		char text_uart[BUF_SIZE];                                                       
+    		for(int n=0; n<=len; n++) {                                                     
+    			text_uart[n] = data[n];                                                       
+    		}                                                                               
+    	//В принятом сообщение указывается: номер телефона, время, само сообщение.Типа:   
+    	/*                                                                                
+    	+CMGL: 1,"REC UNREAD","+7XXXXXXXXXX","","26/07/15,13:05:38+12"                    
+    	ky-ky!                                                                            
+    	*/                                                                                
+    	//Считаем, что за цикл приходит не более 1 сообщения.                             
+    	uint8_t ft = 0;//флаг признака строки с номером телефона                          
+    	char phone[20] = {0};//номер телефона                                             
+    	uint8_t max_len = 128;//максимальная длина текста sms                             
+    	char text_sms[129] = {0};//текст sms                                              
+    	char *line = strtok(text_uart, "\r\n");                                           
+    	while (line != NULL) {                                                            
+        if (ft == 1) {                                                                  
+        // Если на предыдущем шаге номер совпал, текущая строка — это текст SMS         
+          snprintf(text_sms, max_len, "%s", line);                                      
+          break; // Выходим из цикла, так как текст SMS получен                         
+        }                                                                               
+    		// Ищем строку метаданных, которая начинается с +CMGL:                          
+        if (strncmp(line, "+CMGL:", 6) == 0) {                                          
+          // Проверяем, есть ли искомый номер телефона в этой строке метаданных         
+          if (strstr(line, NUM_TEL) != NULL) {                                          
+            ft = 1;                                                                     
+    				strcpy(phone, NUM_TEL);                                                     
+          }                                                                             
+        }                                                                               
+        line = strtok(NULL, "\r\n");                                                    
+      }                                                                                 
+    	if(ft==1) {//получено сообщение sms                                               
+    		printf("SMS received\n   Phone: %s\n   Text SMS: %s\n", phone, text_sms);          
+    		//Удалить все SMS-сообщения с SIM-карты	                                        
+    		esp_modem_at(dce,"AT+CMGD=1,4",data,timeout*2);		                                                        
+    		//ДАЛЕЕ ОБРАБОТКА ПОСТУПИВШЕГО СООБЩЕНИЯ                                        
+    		if(strcmp(phone, NUM_TEL)==0) {//номер телефона соответствует                   
+    			if(strncmp(text_sms, "com", 3)==0) {//команда изменения                       
+    			//разбор sms на topik, данные, если есть символ ":" и запуск                  
+    			char *sim = strchr(text_sms, ':');                                            
+    			if(sim!=0){					                                                          
+    				char *dat = NULL;                                                           
+    				dat = sim + 1;//Указываем dat на следующий символ после двоеточия           
+      				// Удаляем пробел в начале данных, если он есть                           
+      				if (*dat == ' ') {                                                        
+          				dat++;                                                                
+      				}                                                                         
+    				//удаляем символы "\n", "\r". Обычно подставляются автоматически            
+    				//при отсылке sms.                                                          
+    				size_t size = strlen(dat);                                                  
+    				if(size>0&&(dat[size-1]=='\n'||'\r')) {                                     
+    					dat[size-1] = '\0';                                                       
+    				}									                                                          
+    				char *topic = strtok(text_sms, ":");                                        
+    				int topic_len = strlen(topic);                                              
+    				int dat_len = strlen(dat);                                                  
+    				//printf("Dat: %s, dat_len: %d\n", dat, dat_len);					                  
+    				mqtt_msg_in(topic_len, topic, dat_len, dat);                                
+    			}                                                                             
+    		 }                                                                              
+    		 if(strncmp(text_sms, "inf", 3)==0) {//команда подписки					                
+    			//запись в nvs память                                                         
+    			nvs_handle_t my_handle;                                                       
+    				//инициализация раздела флеш-памяти user_nvs                                
+    				esp_err_t ret = nvs_flash_init_partition("user_nvs");                       
+    				if (ret != ESP_OK) {                                                        
+    					printf("Failed to init NVS user_nvs\n");                                  
+    				}                                                                           
+    			//открытие раздела флеш-памяти "user_nvs" с пространством имен "gsm_modem"    
+    			nvs_open_from_partition("user_nvs", "gsm_modem",                              
+      					NVS_READWRITE, &my_handle);							                                
+    			//запись строки подписки                                                      
+    			nvs_set_str(my_handle, "subs", text_sms);                                     
+    			//отсылка sms подтверждения                                                   
+    			char s[40] = "Received: ";                                                    
+    			strcat(s, text_sms);                                                          
+    			//sim800_send_sms(NUM_TEL, s);
+          err = esp_modem_send_sms(dce,NUM_TEL,s);
+          if (err == ESP_OK) ESP_LOGI(TAG, "SMS успешно отправлено");   
+    			parsing_subs(text_sms);//разбор строки подписки и формирование subs[3]				
+    		 }                                                                              
+    		}                                                                               
+       }								                                                                
+      }	  				                                                                      
+    }                                                                                   
+  //Посылка сформированного сообщения от сети                                
+  if(flag_msg && f_reg) {//если есть флаг сообщения и модуль зарегистрирован.
+  	char msg_sms[256] = {0};                                                 
+  	strcat(msg_sms, topic_on_sms);                                           
+  	strcat(msg_sms, ":");                                                    
+  	strcat(msg_sms, data_on_sms);                                            
+  //Расшифровка сообщения			                                               
+  	//разделить строку на части                                              
+  	char num[3];                                                             
+  	char type[4];                                                            
+  	char theme[2];                                                           
+  	char ordinal[3];                                                         
+  	char value[6];                                                             
+  	char s[40];                                                              
+  	strcpy(s, msg_sms);//копирование                                         
+  	char *p;                                                                 
+  	p = strtok(s, "/:");                                                     
+  	p = strtok('\0', "/:");                                                  
+  	strcpy(num, p);                                                          
+  	p = strtok('\0', "/:");                                                  
+  	strcpy(type, p);                                                         
+  	p = strtok('\0', "/:");                                                  
+  	strcpy(theme, p);                                                        
+  	p = strtok('\0', "/:");                                                  
+  	strcpy(ordinal, p);                                                      
+  	p = strtok('\0', "/:");                                                  
+  	strcpy(value, p);                                                        
+  	//printf("num: %s, type: %s,theme: %s, ordinal: %s, value: %s\n",        
+  	//	 num, type, theme, ordinal, value);                                  
+  	strcat(msg_sms, "\ndecoding: info/");                                    
+  	//открыть nvs-память для устройства и прочитать наименования             
+  	uint8_t num_d = htol(num);                                               
+  	uint16_t typ = htol(type);                                               
+  	uint8_t ord = atoi(ordinal);                                             
+  	char d[40] = "\0";                                                       
+  	char *str_name;		                                                       
+  	//наименование устройства                                                
+  	str_name = change_profile_nvs(num_d, 0, 'n', 4, d, 0);                   
+  	strcat(msg_sms, str_name);	strcat(msg_sms, "/");		                     
+  	//местоположение                                                         
+  	str_name = change_profile_nvs(num_d, 0, 'n', 5, d, 0);                   
+  	strcat(msg_sms, str_name);	strcat(msg_sms, "/");                        
+  	//функция                                                                
+  		str_name = change_profile_nvs(num_d, typ, 'n', 3, d, 0);		           
+  	strcat(msg_sms, str_name);	strcat(msg_sms, "/");		                     
+  	//наименование параметра                                                 
+  	str_name = change_profile_nvs(num_d, typ, 't', ord, d, 0);               
+  	strcat(msg_sms, str_name);	strcat(msg_sms, ":");                        
+  	//значение                                                               
+  	if(!strcmp(value, "0")) {                                                
+  		strcpy(value, "off");                                                  
+  	}                                                                        
+  	if(!strcmp(value, "1")) {                                                
+  		strcpy(value, "on");                                                   
+  	}                                                                        
+  	strcat(msg_sms, value);                                                  
+  	printf("MESSAGE SMS: %s\n", msg_sms);                                    
+  	//посылка sms если есть подписка                                         
+  	if(subs[0]!=0) {                                                         
+  		//sim800_send_sms(NUM_TEL, msg_sms);
+      err = esp_modem_send_sms(dce,NUM_TEL,msg_sms);                   
+      if (err == ESP_OK) ESP_LOGI(TAG, "SMS успешно отправлено");
+  	}		                                                                     
+  	flag_msg = 0;
+   }
+  }
+    vTaskDelay(pdMS_TO_TICKS(TIME_SMS));
+ } 
+  vTaskDelete(NULL);                                                                  
+} 
+//Данная функция вызывается для создания задачи для ОС                                              
+void init_sms_modem_dce(esp_modem_dce_t *dce)                                                                           
+{	                                                                                                 
+ 	xTaskCreate(sms_modem_dce,"SMSmodemDCE",4096,(void *)dce,SMS_MODEM_PRIO,&TaskHandleSMSmodemDCE);          
+ 	// Проверим, создалась ли задача                                                                   
+ 	if(TaskHandleSMSmodemDCE != NULL) {                                                                
+ 		printf("TASK SMS MODEM DCE create!\n");                                                          
+ 	} else printf("TASK SMS MODEM DCE FAILED!\n");                                                     
+}  
+//==================================================================
 //изменение в канале ррр
 static void on_ppp_changed(void *arg, esp_event_base_t event_base,
                            int32_t event_id, void *event_data)
@@ -127,8 +399,7 @@ void reset_modem_and_program(esp_modem_dce_t *dce) {
   ESP_LOGE(TAG, "result command: esp_modem_reset - %d %s",
   		 err, esp_err_to_name(err)); 
   if(err != ESP_OK) {
-    gpio_reset_pin(RESET_MODEM);                      
-    gpio_set_direction(RESET_MODEM, GPIO_MODE_OUTPUT_OD);//открытый сток
+    esp_modem_destroy(dce);//Уничтожает дескриптор DCE модема
     gpio_set_level(RESET_MODEM, 0); 
     vTaskDelay(pdMS_TO_TICKS(3000));//ждем 3 секунды
     gpio_set_level(RESET_MODEM, 1);
@@ -248,10 +519,10 @@ while (1) {
     }
     ESP_LOGI(TAG, "Signal quality: rssi=%d, ber=%d", rssi, ber);
     //Если была создана задача обмена данными через sms, то удаляем её
-    if (TaskHandleSMSmodem != NULL) {
+    if (TaskHandleSMSmodemDCE != NULL) {
       ESP_LOGI(TAG, "Deleting sms modem task");
-      vTaskDelete(TaskHandleSMSmodem);
-      TaskHandleSMSmodem = NULL;
+      vTaskDelete(TaskHandleSMSmodemDCE);
+      TaskHandleSMSmodemDCE = NULL;
     }
     // переводим в Data-режим (PPPoS)    
     err =  esp_modem_set_mode(dce, ESP_MODEM_MODE_DATA);
@@ -274,8 +545,8 @@ while (1) {
       }
       ESP_LOGI(TAG, "Command mode restored");
       //Если не была создана задача обмена данными через sms, то создаем её
-      if (TaskHandleSMSmodem == NULL) {
-        init_sms_modem();
+      if (TaskHandleSMSmodemDCE == NULL) {
+        init_sms_modem_dce(dce);
       }
       goto end;//переход в конец цикла
      }
@@ -289,7 +560,7 @@ while (1) {
       uint32_t p = start_my_ping(target_ip);
       vTaskDelay(pdMS_TO_TICKS(6000));//задержка на пингование
       printf("Ping loss: %ld percent\n", p);
-      if(p > 25) {//если нет ответа при пинговании
+      if(p > 50) {//если нет ответа при пинговании
       //if(true) {//если нет ответа при пинговании
       err = esp_modem_set_mode(dce, ESP_MODEM_MODE_COMMAND);//переходим в командный режим
       if (err != ESP_OK) {
@@ -298,16 +569,16 @@ while (1) {
       }
       ESP_LOGW(TAG, "No ping broker, switching to the command mode");
       //Если не была создана задача обмена данными через sms, то создаем её
-      if (TaskHandleSMSmodem == NULL) {
-        init_sms_modem();
+      if (TaskHandleSMSmodemDCE == NULL) {
+        init_sms_modem_dce(dce);
       }
       goto end;//переход в конец цикла
     }
     //Если была создана задача обмена данными через sms, то удаляем её
-    if (TaskHandleSMSmodem != NULL) {
+    if (TaskHandleSMSmodemDCE != NULL) {
       ESP_LOGI(TAG, "Deleting sms modem task");
-      vTaskDelete(TaskHandleSMSmodem);
-      TaskHandleSMSmodem = NULL;
+      vTaskDelete(TaskHandleSMSmodemDCE);
+      TaskHandleSMSmodemDCE = NULL;
     }
     //если не была создана задача mqtt wss client, то создаем её
     if (TaskHandleMqttWssclient == NULL) {
@@ -322,11 +593,11 @@ while (1) {
     }
     ESP_LOGI(TAG, "Initial connection after reset, command mode");
     //Если не была создана задача обмена данными через sms, то создаем её
-    if (TaskHandleSMSmodem == NULL) {
-      init_sms_modem();
+    if (TaskHandleSMSmodemDCE == NULL) {
+      init_sms_modem_dce(dce);
     }
     task_cycle_counter = 9;
-    vTaskDelay(pdMS_TO_TICKS(30000));
+    vTaskDelay(pdMS_TO_TICKS(60000));
     continue;
    }
   } else flag_msg = 0;//сброс флага форм.sms, т.к. данные уже переданы по wss

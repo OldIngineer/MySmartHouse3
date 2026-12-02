@@ -141,7 +141,7 @@ TaskHandle_t TaskHandleTwaiReceive = NULL;
 TaskHandle_t TaskHandleTwaiTransmit = NULL;
 TaskHandle_t TaskHandleControl = NULL;
 TaskHandle_t TaskHandleMqttWssclient = NULL;
-TaskHandle_t TaskHandleSMSmodem = NULL;
+//TaskHandle_t TaskHandleSMSmodemDCE = NULL;
 //перечисление для приема сообщений
 typedef enum {
     RX_RECEIVE,
