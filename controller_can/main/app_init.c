@@ -44,7 +44,10 @@ void init_GPIO()
     gpio_set_level(LED_WORK, 0);
     gpio_reset_pin(LED_ALARM);
     gpio_set_direction(LED_ALARM, GPIO_MODE_OUTPUT);
-    gpio_set_level(LED_ALARM, 0);   
+    gpio_set_level(LED_ALARM, 0); 
+    gpio_reset_pin(RESET_MODEM);                                          
+    gpio_set_direction(RESET_MODEM, GPIO_MODE_OUTPUT_OD);//открытый сток
+    gpio_set_level(RESET_MODEM, 1);//ключ закрыт
     //gpio_reset_pin(M_CLOSE);
     //gpio_set_direction(M_CLOSE, GPIO_MODE_OUTPUT);
     //gpio_set_level(M_CLOSE, 0);
@@ -193,7 +196,15 @@ void get_DeviceInf()
     printf("tabl_type[%s]:%d,%d,%d,%d,%d,%d,%d,%d,%d\n",number,tabl_type[n][0],
     tabl_type[n][1],tabl_type[n][2],tabl_type[n][3],tabl_type[n][4],
     tabl_type[n][5],tabl_type[n][6],tabl_type[n][7],tabl_type[n][8]); 
-       
+
+    //Освобождение ранее выделенной динамической памяти
+    free(name1);
+    free(name2);
+    free(name3);
+    free(name4);
+    free(name5);
+    free(name6);
+    free(name7);   
 }
 //===данная функция вызывается для чтения из флеш-памяти инф.сервиса
 // и записи в буфер для выдачи в CAN =====
@@ -243,7 +254,13 @@ void read_infservice_forcan()
     char* code_type = malloc(required_size);
     ret = nvs_get_str(my_handle,"name7",code_type,&required_size);
     form_many_cadr(9, code_type);
-    nvs_close(my_handle);//закрытие памяти     
+    nvs_close(my_handle);//закрытие памяти
+    
+    //Освобождение ранее выделенной динамической памяти
+    free(name_device);
+    free(place);
+    free(v_program);
+    free(code_type);
 }
 //===данная функция вызывается для чтения из флеш-памяти сервиса
 // и записи в буфер для выдачи в CAN =====
@@ -295,9 +312,15 @@ void read_service_forcan(uint16_t type_func)
     ret = nvs_get_str(my_handle,namespace_value_par[i],value_p,&required_size);
     form_cadr(5+i*2, value_p);
     printf("name_p: %s\n", name_p);
-    printf("value_p: %s\n", value_p);    
+    printf("value_p: %s\n", value_p); 
+    //Освобождение ранее выделенной динамической памяти
+    free(name_p);
+    free(value_p);   
     }
     nvs_close(my_handle);//закрытие памяти
+    //Освобождение ранее выделенной динамической памяти
+    free(name_type);
+    free(name_user);
 }            
 //===данная функция вызывается для инициирования раздела флеш-памяти  
     // и записи в него списка подключенных устройств =====
@@ -493,6 +516,11 @@ void read_infservice(const char *device_n)
     printf("Program version: %s\n",v_program);
     printf("Code types: %s\n",code_type);
     nvs_close(my_handle);//закрытие памяти
+    //Освобождение ранее выделенной динамической памяти
+    free(name_device);
+    free(place);
+    free(v_program);
+    free(code_type);    
 }
 //=== Функция чтения списка подчиненных устройств =========
 void read_list_slaves()
@@ -552,6 +580,8 @@ void read_list_slaves()
     strcat(data_on, p);//объединить строки
     msg_for_mqtt = 1;//флаг сформированного сообщения для передачи брокеру mqtt
   }
+  //Освобождение ранее выделенной динамической памяти
+  free(l_s);
 }
    
     

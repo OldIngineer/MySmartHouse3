@@ -112,12 +112,16 @@ void request_dht(void *arg)
     char *t = malloc(required_size);
     nvs_get_str(my_handle,"corec_t",t,&required_size);
     strcpy(temp, t);
+    //Освобождение ранее выделенной динамической памяти
+    free(t);
   }
   ret = nvs_get_str(my_handle,"corec_h",NULL,&required_size);
   if(ret == ESP_OK) {
     char *h = malloc(required_size);
     nvs_get_str(my_handle,"corec_h",h,&required_size);
     strcpy(humid, h);
+    //Освобождение ранее выделенной динамической памяти
+    free(h);
   }
   nvs_close(my_handle);//закрытие памяти
   printf("temp: %s, humid: %s\n", temp, humid);   

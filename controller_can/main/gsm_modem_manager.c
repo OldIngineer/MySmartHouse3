@@ -35,9 +35,19 @@ static const char *TAG = "GSMmodem";//для создания журнала с 
 static EventGroupHandle_t event_group = NULL;
 static const int CONNECT_BIT = BIT0;
 static const int DISCONNECT_BIT = BIT1;
+static const int TASK_STOP_BIT = BIT2;
+static const int TASK_STOPPED_BIT = BIT3;
 esp_err_t err;
 uint32_t loss_percent = 0;//потеря пакетов в % от сессии пинг
 uint8_t task_cycle_counter = 0;//счетчик циклов задачи
+
+// Функция для безопасной остановки из другой задачи
+void stop_task_SMSmodemDCE(void) {
+    if (TaskHandleSMSmodemDCE == NULL) return;
+    xEventGroupSetBits(event_group, TASK_STOP_BIT);
+    // Ждем подтверждения, что задача всё освободила и дошла до конца
+    xEventGroupWaitBits(event_group, TASK_STOPPED_BIT, pdTRUE, pdTRUE, portMAX_DELAY);
+}
 //======Программа выполнения задачи получения/отправки SMS через GSM-модем=======
 //Функция разбора строки подписки полученной от sms                         
 void parsing_subs(char* text_subs)                                          
@@ -68,6 +78,44 @@ void parsing_subs(char* text_subs)
  }                                                                          
 	printf("subs[0]=%d; subs[1]=%d; subs[2]=%d\n", subs[0], subs[1], subs[2]);
 }
+//Функция проверки регистрации в сотовой сети модема
+esp_err_t test_reg(void *pvParam)
+{
+  // Восстанавливаем указатель на dce                                                 
+  esp_modem_dce_t *dce = (esp_modem_dce_t *)pvParam;
+  char d[64] = {0}; // Настроить буфер для входящих данных                
+  int timeout = 2000;//максимальное время ожидания ответа на команду      
+  esp_err_t error = esp_modem_at(dce,"AT+CREG?",d,timeout);                           
+  if(error == ESP_OK) {                                                     
+    size_t len = strlen(d);                                               
+    if(len > 0) {//если что-то получено                                   
+      //если в данных после "," 1 - модем регистрирован в сотовой сети      
+     	for(int i=0; i<len; i++) {                                          
+       	if(d[i]==',') {                                                     
+       	 if(d[i+1]=='1') {                                                  
+        		printf("This modem is registered!\n");                            
+        		if(f_reg==0) {                                                    
+        			printf("Send a message about modem GSM connection\n");          
+        			//посылка sms если есть подписка                                
+        			if(subs[0]!=0) {                                                
+                err = esp_modem_send_sms(dce,NUM_TEL,"Modem GSM connection!");
+                if (err == ESP_OK) ESP_LOGI(TAG, "SMS успешно отправлено");   
+        			}                                                               
+        			f_reg = 1;                                                      
+              gpio_set_level(LED_WORK,1);//включить светодиод                 
+        		}				                                                          
+        	 } else {                                                           
+        		  printf("Not registered!\n");                                    
+              f_reg = 0;                                                      
+              gpio_set_level(LED_WORK,0);//выключить светодиод                
+        	 }                                                                  
+        	  break;                                                            
+          }                                                                   
+        }                                                                    
+      }                                                                     
+    }
+  return error;
+}  
 void sms_modem_dce(void *pvParam)                                        
 { 
   // Восстанавливаем указатель на dce
@@ -99,12 +147,21 @@ void sms_modem_dce(void *pvParam)
   	nvs_get_str(my_handle, "subs", NULL, &required_size);                     
   	char *s = malloc(required_size);                                          
   	nvs_get_str(my_handle, "subs", s, &required_size);                        
-  	strcpy(subs, s);		                                                      
+  	strcpy(subs, s);
+    free(s);		                                                      
   	parsing_subs(subs);//разбор строки, формирование subs[3]                            
     }                                                                          
    //--------------------------------------------------------------------
   while(1) {//основной цикл задачи
+    // Проверяем, не пришел ли сигнал остановки (без блокировки)
+      EventBits_t bits = xEventGroupGetBits(event_group);
+      if (bits & TASK_STOP_BIT) {
+        break; // Выходим из цикла для очистки
+      }
     //Проверка регистрации в сотовой сети модема
+    err = test_reg(dce);
+    if(err == ESP_OK) {
+    /*
     err = esp_modem_at(dce,"AT+CREG?",data,timeout);
     if(err == ESP_OK) {
       size_t len = strlen(data);
@@ -131,12 +188,13 @@ void sms_modem_dce(void *pvParam)
       	  break;                                                        
         }                                                             
       }                                                               
-     }                                                               
+     } 
+    */
     //Чтение входящих SMS                                                               
     	if(f_reg==1) {
         //Вывести список всех SMS из памяти модуля    		
     		esp_modem_at_raw(dce,"AT+CMGL=\"REC UNREAD\"\r",data,"OK","FAIL",timeout*5); 
-        len = strlen(data); 
+        size_t len = strlen(data); 
     		//if(len>0 && data[len-1]=='\n') {//если что-то получено 
         if(len>0) {//если что-то получено                                                              
     		printf("Modem GSM, read SMS: %s\n", data);                                        
@@ -293,7 +351,13 @@ void sms_modem_dce(void *pvParam)
    }
   }
     vTaskDelay(pdMS_TO_TICKS(TIME_SMS));
- } 
+ }
+  //Обязательная очистка всех выделенных ресурсов - пока нет
+  
+  //Сообщаем вызывающему коду, что задача завершилась
+  TaskHandleSMSmodemDCE = NULL;
+  xEventGroupSetBits(event_group, TASK_STOPPED_BIT);
+  //Самоудаление
   vTaskDelete(NULL);                                                                  
 } 
 //Данная функция вызывается для создания задачи для ОС                                              
@@ -434,7 +498,8 @@ void reset_modem_and_program(esp_modem_dce_t *dce) {
       vTaskDelay(pdMS_TO_TICKS(3000));//ждем 3 секунды
       gpio_set_level(RESET_MODEM, 1);  	 
     }
-  } 
+  }
+  free(data); 
   ESP_LOGE(TAG, "Restart program");
   vTaskDelay(pdMS_TO_TICKS(3000));//ждем 3 секунды
   esp_restart();//перезапуск программы
@@ -482,13 +547,7 @@ esp_modem_dce_t *dce = esp_modem_new_dev(ESP_MODEM_DCE_SIM800,
 assert(dce);
 xEventGroupClearBits(event_group, CONNECT_BIT | DISCONNECT_BIT); 
 //Основной цикл задачи
-while (1) {
-  if(f_reg == 1) {//модем зарегистрирован в сотовой сети
-    gpio_set_level(LED_WORK,1);//включить светодиод
-  } 
-  if(f_reg == 0) {
-    gpio_set_level(LED_WORK,0);//выключить светодиод
-  }
+  while (1) {
   if(flag_cont == 0)// внешнего соединения нет
   {
     //проверка установленного режима работы
@@ -496,6 +555,8 @@ while (1) {
     mode = esp_modem_get_mode(dce);
     ESP_LOGI(TAG, "Current modem mode: %d", mode);
     if(mode == ESP_MODEM_MODE_COMMAND) {
+      //проверка регистрации в сотовой сети модема
+      test_reg(dce);                        
       task_cycle_counter++;
       if(task_cycle_counter <10) {
         goto end;//переход в конец цикла
@@ -521,8 +582,10 @@ while (1) {
     //Если была создана задача обмена данными через sms, то удаляем её
     if (TaskHandleSMSmodemDCE != NULL) {
       ESP_LOGI(TAG, "Deleting sms modem task");
-      vTaskDelete(TaskHandleSMSmodemDCE);
-      TaskHandleSMSmodemDCE = NULL;
+      stop_task_SMSmodemDCE();
+      vTaskDelay(pdMS_TO_TICKS(10));//небольшая задержка
+      //vTaskDelete(TaskHandleSMSmodemDCE);
+      //TaskHandleSMSmodemDCE = NULL;
     }
     // переводим в Data-режим (PPPoS)    
     err =  esp_modem_set_mode(dce, ESP_MODEM_MODE_DATA);
@@ -560,7 +623,7 @@ while (1) {
       uint32_t p = start_my_ping(target_ip);
       vTaskDelay(pdMS_TO_TICKS(6000));//задержка на пингование
       printf("Ping loss: %ld percent\n", p);
-      if(p > 50) {//если нет ответа при пинговании
+      if(p > 75) {//если нет ответа при пинговании
       //if(true) {//если нет ответа при пинговании
       err = esp_modem_set_mode(dce, ESP_MODEM_MODE_COMMAND);//переходим в командный режим
       if (err != ESP_OK) {
@@ -577,8 +640,10 @@ while (1) {
     //Если была создана задача обмена данными через sms, то удаляем её
     if (TaskHandleSMSmodemDCE != NULL) {
       ESP_LOGI(TAG, "Deleting sms modem task");
-      vTaskDelete(TaskHandleSMSmodemDCE);
-      TaskHandleSMSmodemDCE = NULL;
+      stop_task_SMSmodemDCE();
+      vTaskDelay(pdMS_TO_TICKS(10));//небольшая задержка
+      //vTaskDelete(TaskHandleSMSmodemDCE);
+      //TaskHandleSMSmodemDCE = NULL;
     }
     //если не была создана задача mqtt wss client, то создаем её
     if (TaskHandleMqttWssclient == NULL) {
@@ -597,8 +662,7 @@ while (1) {
       init_sms_modem_dce(dce);
     }
     task_cycle_counter = 9;
-    vTaskDelay(pdMS_TO_TICKS(60000));
-    continue;
+    goto end;//переход в конец цикла
    }
   } else flag_msg = 0;//сброс флага форм.sms, т.к. данные уже переданы по wss
   end:

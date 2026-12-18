@@ -162,6 +162,8 @@ char *change_profile_nvs(uint8_t num_div, uint16_t type,
       char* name = malloc(required_size);
       nvs_get_str(my_handle,namespace_name[ordinal],name,&required_size);
       strcpy(data, name);//копирование прочитанных данных
+      //Освобождение ранее выделенной динамической памяти
+      free(name);
     }
   }
   if(theme == 'p') {//тип данных: 'p' параметр
@@ -176,6 +178,8 @@ char *change_profile_nvs(uint8_t num_div, uint16_t type,
       char* value = malloc(required_size);
       nvs_get_str(my_handle,namespace_value_par[ordinal],value,&required_size);
       strcpy(data, value);//копирование прочитанных данных
+      //Освобождение ранее выделенной динамической памяти
+      free(value);
     }
   }
   if(theme == 't') {//тип данных: 't' наименование параметра
@@ -190,6 +194,8 @@ char *change_profile_nvs(uint8_t num_div, uint16_t type,
       char* name_par = malloc(required_size);
       nvs_get_str(my_handle,namespace_name_par[ordinal],name_par,&required_size);
       strcpy(data, name_par);//копирование прочитанных данных
+      //Освобождение ранее выделенной динамической памяти
+      free(name_par);
       if(strcmp(data,"#")==0) {
         sum_par = ordinal - 1;
       }
@@ -206,6 +212,8 @@ char *change_profile_nvs(uint8_t num_div, uint16_t type,
       char* script = malloc(required_size);
       nvs_get_str(my_handle,namespace_script[ordinal],script,&required_size);
       strcpy(data, script);//копирование прочитанных данных
+      //Освобождение ранее выделенной динамической памяти
+      free(script);
     }
   }
   nvs_close(my_handle);//закрытие памяти

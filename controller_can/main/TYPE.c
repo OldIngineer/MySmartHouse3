@@ -113,6 +113,8 @@ void read_service_type(uint8_t num_tab)
           //printf("Take script!\n");
           //printf("kod_event[%d]: %lld\n", i, kod_event);
           //printf("kod_make[%d]: %ld\n", i, kod_make);
+          //Освобождение ранее выделенной динамической памяти
+          free(str_script);
         }
     }
     nvs_close(my_handle);//закрытие памяти     

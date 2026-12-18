@@ -144,7 +144,9 @@ void sms_modem(void *arg)
 		nvs_get_str(my_handle, "subs", NULL, &required_size);
 		char *s = malloc(required_size);
 		nvs_get_str(my_handle, "subs", s, &required_size);
-		strcpy(subs, s);		
+		strcpy(subs, s);
+		//Освобождение ранее выделенной динамической памяти
+		free(s);		
 		parsing_subs(subs);//разбор строки, формирование subs[3]
 	 }
 	//Основной цикл задачи
