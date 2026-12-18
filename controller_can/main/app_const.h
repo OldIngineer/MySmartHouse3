@@ -63,9 +63,9 @@
 #define BROKER_URI  "wss://m3.wqtt.ru:13108/wss"//адрес брокера mqtt
 //#define BROKER_PING "ping m3.wqtt.ru"//проверка доступности брокера mqtt
 #define BROKER_PING "45.141.211.71"//проверка доступности брокера mqtt
-#define USER_NAME   "u_RHHRIQ"//имя пользователя
-#define ID_CLIENT   "18150"//идентификационный номер клиента
-#define PASSWORD    "S3czh8Qp"//пароль
+#define USER_NAME   "u_########"//имя пользователя
+#define ID_CLIENT   "########"//идентификационный номер клиента
+#define PASSWORD    "#########"//пароль
 #define WAIT_BETWEEN_PROF_DEV   2000//период ожидания между отправкой профилей
                             //устройств в потоке, чтобы не переполнился буфер,мс
     //================ UART1 GSM modem =================================
@@ -73,7 +73,7 @@
 #define RX_PIN      (GPIO_NUM_15)//вход приемника данных
 #define BUF_SIZE    512//размер буфера принимаемых/передаваемых данных sms
 #define TIME_SMS    5000//интервал задачи приема/передачи sms
-#define NUM_TEL     "+79384799076"// номер телефона куда отправляются SMS
+#define NUM_TEL     "+7############"// номер телефона куда отправляются SMS
 #define WAIT_INIT_MODEM 2000//пауза на инициализацию модема для sms,мс
 #define APN         "internet" //точка доступа сотового оператора
 #define TIME_CYCLE   60000//интервал основного цикла управления GSM modem, ms
